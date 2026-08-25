@@ -715,11 +715,21 @@ function computeAll(){
     const top5Saldo = Object.values(saldoPorSku).sort((a,b)=>b.total-a.total).slice(0,5);
     const top5SaldoMadi = Object.values(saldoPorSku).filter(r=>r.familia==='MADI').sort((a,b)=>b.total-a.total).slice(0,5);
 
-    // % de cobertura por sucursal: suma(min(stock actual, óptimo)) / suma(óptimo), por SKU — nunca supera 100%
+    // % de cobertura por sucursal: suma(min(stock ACTUAL real, óptimo)) / suma(óptimo), por SKU — nunca supera 100%
+    // El stock actual se cruza en vivo contra el archivo de Stock Sucursales (por SKU + sucursal),
+    // en vez de usar la columna "Stock Actual" embebida en el archivo de Stock Óptimo (que puede quedar desactualizada).
+    const stockRealLookup = {}; // sku|sucursalCode -> stock disponible real
+    if(D.stock){
+      D.stock.forEach(r=>{
+        const k = r.sku+'|'+r.sucursalCode;
+        stockRealLookup[k] = (stockRealLookup[k]||0) + r.stockDisponible;
+      });
+    }
     const coberturaSucursal = {}; // sucursalCode -> { cubierto, objetivo }
     rows.forEach(r=>{
+      const stockReal = stockRealLookup[r.sku+'|'+r.sucursalCode] ?? 0;
       if(!coberturaSucursal[r.sucursalCode]) coberturaSucursal[r.sucursalCode] = { cubierto:0, objetivo:0 };
-      coberturaSucursal[r.sucursalCode].cubierto += Math.min(r.stockActual, r.stockObjetivoPzs);
+      coberturaSucursal[r.sucursalCode].cubierto += Math.min(stockReal, r.stockObjetivoPzs);
       coberturaSucursal[r.sucursalCode].objetivo += r.stockObjetivoPzs;
     });
     const coberturaPctSucursal = {};
