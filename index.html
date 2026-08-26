@@ -705,19 +705,8 @@ function computeAll(){
     const rows = D.stockOptimo;
     const reponer = rows.filter(r=> /repon/i.test(r.estadoAlerta));
 
-    // top 5 SKU con más saldo de abastecimiento, sumando todas las sucursales
-    const saldoPorSku = {}; // sku -> { desc, familia, um, total }
-    rows.forEach(r=>{
-      if(r.saldo<=0) return;
-      if(!saldoPorSku[r.sku]) saldoPorSku[r.sku] = { sku:r.sku, desc:r.desc, familia:r.familia, um:r.um, total:0 };
-      saldoPorSku[r.sku].total += r.saldo;
-    });
-    const top5Saldo = Object.values(saldoPorSku).sort((a,b)=>b.total-a.total).slice(0,5);
-    const top5SaldoMadi = Object.values(saldoPorSku).filter(r=>r.familia==='MADI').sort((a,b)=>b.total-a.total).slice(0,5);
-
-    // % de cobertura por sucursal: suma(min(stock ACTUAL real, óptimo)) / suma(óptimo), por SKU — nunca supera 100%
-    // El stock actual se cruza en vivo contra el archivo de Stock Sucursales (por SKU + sucursal),
-    // en vez de usar la columna "Stock Actual" embebida en el archivo de Stock Óptimo (que puede quedar desactualizada).
+    // Stock real por SKU+sucursal, cruzado en vivo contra el archivo de Stock Sucursales
+    // (en vez de la columna "Stock Actual" embebida en Stock Óptimo, que puede quedar desactualizada).
     const stockRealLookup = {}; // sku|sucursalCode -> stock disponible real
     if(D.stock){
       D.stock.forEach(r=>{
@@ -725,6 +714,23 @@ function computeAll(){
         stockRealLookup[k] = (stockRealLookup[k]||0) + r.stockDisponible;
       });
     }
+
+    // top 5 SKU con más saldo por enviar desde la planta, sumando todas las sucursales.
+    // Saldo por sucursal = óptimo definido − stock real que ya tiene esa sucursal (nunca negativo).
+    const saldoPorSku = {}; // sku -> { desc, familia, um, total, detalle:[{sucursalCode, faltante}] }
+    rows.forEach(r=>{
+      const stockReal = stockRealLookup[r.sku+'|'+r.sucursalCode] ?? 0;
+      const faltante = Math.max(0, r.stockObjetivoPzs - stockReal);
+      if(faltante<=0) return;
+      if(!saldoPorSku[r.sku]) saldoPorSku[r.sku] = { sku:r.sku, desc:r.desc, familia:r.familia, um:r.um, total:0, detalle:[] };
+      saldoPorSku[r.sku].total += faltante;
+      saldoPorSku[r.sku].detalle.push({ sucursalCode:r.sucursalCode, faltante });
+    });
+    Object.values(saldoPorSku).forEach(s=> s.detalle.sort((a,b)=>b.faltante-a.faltante));
+    const top5SaldoMadi = Object.values(saldoPorSku).filter(r=>r.familia==='MADI').sort((a,b)=>b.total-a.total).slice(0,5);
+    const top5SaldoRoll = Object.values(saldoPorSku).filter(r=>r.familia==='ROLL').sort((a,b)=>b.total-a.total).slice(0,5);
+
+    // % de cobertura por sucursal: suma(min(stock ACTUAL real, óptimo)) / suma(óptimo), por SKU — nunca supera 100%
     const coberturaSucursal = {}; // sucursalCode -> { cubierto, objetivo }
     rows.forEach(r=>{
       const stockReal = stockRealLookup[r.sku+'|'+r.sucursalCode] ?? 0;
@@ -740,7 +746,7 @@ function computeAll(){
     R.abastecimiento = { rows, reponer,
       countReponer: reponer.length, countTotal: rows.length,
       bySucursalReponer: groupSum(reponer, r=>r.sucursalCode, ()=>1),
-      top5Saldo, top5SaldoMadi,
+      top5SaldoMadi, top5SaldoRoll, saldoPorSku,
       coberturaPctSucursal, coberturaGlobalPct,
     };
   }
@@ -1745,18 +1751,17 @@ function renderStock(content){
   const coberturaCodes = sortedSucursalCodes(cobertura);
   const stockM3 = R.stockM3PorSucursal || {};
   const stockM3Codes = sortedSucursalCodes(stockM3);
-  const top5 = A.top5Saldo || [];
   const top5Madi = A.top5SaldoMadi || [];
+  const top5Roll = A.top5SaldoRoll || [];
   const P = R.pendientes;
   const ordenesPend = P?.ordenesPorSucursal || {};
   const ordenesPendCodes = sortedSucursalCodes(ordenesPend);
-  const unitLabel = (familia)=> familia==='MADI' ? 'Pqts' : 'piezas';
   const listadoTable = (rows, emptyMsg)=>`
     <div class="table-wrap"><table class="data">
-      <thead><tr><th>SKU</th><th>Descripción</th><th class="num">Saldo total</th></tr></thead>
+      <thead><tr><th>SKU</th><th>Descripción</th><th class="num">Faltante total</th></tr></thead>
       <tbody>
         ${rows.map(r=>`<tr><td>${r.sku}</td><td>${r.desc}</td>
-          <td class="num">${fmtInt(r.total)} ${unitLabel(r.familia)}</td></tr>`).join('')}
+          <td class="num saldo-cell" data-sku="${r.sku}" style="cursor:pointer;text-decoration:underline dotted;">${fmtInt(r.total)} piezas</td></tr>`).join('')}
         ${rows.length===0?`<tr><td colspan="3" class="empty-note">${emptyMsg}</td></tr>`:''}
       </tbody>
     </table></div>`;
@@ -1791,15 +1796,19 @@ function renderStock(content){
     </div>
     <div class="grid grid-2">
       <div class="card">
-        <div class="card-head"><div class="card-title">Listado priorizado — MADI<small>top 5 SKU con más saldo de abastecimiento, familia MADI</small></div></div>
+        <div class="card-head"><div class="card-title">Listado priorizado — MADI<small>top 5 SKU con más piezas faltantes por enviar desde planta, familia MADI · clic en el faltante para ver el detalle</small></div></div>
         ${listadoTable(top5Madi, 'No hay saldo de abastecimiento pendiente en MADI')}
       </div>
       <div class="card">
-        <div class="card-head"><div class="card-title">Listado priorizado<small>top 5 SKU con más saldo de abastecimiento (todas las sucursales sumadas)</small></div></div>
-        ${listadoTable(top5, 'No hay saldo de abastecimiento pendiente')}
+        <div class="card-head"><div class="card-title">Listado priorizado — ROLL<small>top 5 SKU con más piezas faltantes por enviar desde planta, familia ROLL · clic en el faltante para ver el detalle</small></div></div>
+        ${listadoTable(top5Roll, 'No hay saldo de abastecimiento pendiente en ROLL')}
       </div>
     </div>
   `;
+
+  content.querySelectorAll('.saldo-cell').forEach(td=>{
+    td.addEventListener('click', ()=> openSaldoDetalleModal(td.dataset.sku, A));
+  });
 
   mkChart('s-chart-stock-m3', { type:'bar',
     data:{ labels:stockM3Codes.map(sucursalName), datasets:[{ data:stockM3Codes.map(c=>stockM3[c]||0), backgroundColor:'#5C8CA6', borderRadius:4 }]},
@@ -1818,6 +1827,44 @@ function renderStock(content){
         openOrdenesPendientesModal(code, P);
       } }
   });
+}
+
+/* ============================================================
+   MODAL: detalle de saldo faltante por sucursal, para un SKU
+   ============================================================ */
+function openSaldoDetalleModal(sku, A){
+  const item = A?.saldoPorSku?.[sku];
+  const detalle = item?.detalle || [];
+  const total = item?.total || 0;
+
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML = `
+    <div class="modal-box" style="max-width:420px;">
+      <div class="modal-head">
+        <div>
+          <div class="modal-title">${sku}</div>
+          <div class="modal-sub">${item?.desc||''} · ${fmtInt(total)} piezas faltantes en total</div>
+        </div>
+        <button class="modal-close" id="saldo-modal-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="table-wrap"><table class="data">
+          <thead><tr><th>Sucursal</th><th class="num">Faltante</th><th class="num">%</th></tr></thead>
+          <tbody>
+            ${detalle.map(d=>`<tr><td>${sucursalName(d.sucursalCode)}</td><td class="num">${fmtInt(d.faltante)} piezas</td>
+              <td class="num">${total>0?(d.faltante/total*100).toFixed(1):'0.0'}%</td></tr>`).join('')}
+            ${detalle.length===0?'<tr><td colspan="3" class="empty-note">Sin sucursales con faltante para este SKU</td></tr>':''}
+          </tbody>
+        </table></div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+  const close = ()=> overlay.remove();
+  overlay.addEventListener('click', e=>{ if(e.target===overlay) close(); });
+  overlay.querySelector('#saldo-modal-close').addEventListener('click', close);
+  document.addEventListener('keydown', function esc(e){ if(e.key==='Escape'){ close(); document.removeEventListener('keydown', esc); } });
 }
 
 /* ============================================================
