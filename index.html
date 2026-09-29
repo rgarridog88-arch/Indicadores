@@ -449,7 +449,7 @@ function parseVentas(rows){
       sucursalCode: String(r['SUDO']??'').trim(),
       fecha: toDate(r['FEEMDO']),
       sku, tido: r['TIDO']||'',
-      montoNeto: num(r['VANEDO']),
+      montoNeto: num(r['MONTO']),
       montoBruto: num(r['VABRDO']),
       m3,
       familia: window.APP_STATE.skuFamilia[sku] || 'SIN FAMILIA',
@@ -1920,7 +1920,7 @@ const supabaseClient = (SUPABASE_CONFIGURED && window.supabase) ? window.supabas
 
 // Sube este número cada vez que cambie la lógica de un parser (qué columna se usa, cómo se calcula un campo, etc.)
 // para que los datos publicados se consideren obsoletos y el admin sepa que debe volver a cargar ese archivo.
-const PARSER_SCHEMA_VERSION = 7; // v7: ventas ahora toma m3 directo de CAPRCO2, sin depender de la columna UD02PR
+const PARSER_SCHEMA_VERSION = 8; // v8: ventas ahora toma la venta neta de la columna MONTO (col. BI), no VANEDO
 
 // Campos fecha por dataset — Supabase guarda JSON puro, así que hay que revivir Date al leer.
 const DATE_FIELDS = {
