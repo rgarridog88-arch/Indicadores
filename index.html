@@ -1947,8 +1947,23 @@ async function sbFetchAll(){
   (data||[]).forEach(row=>{ map[row.key] = row.value; });
   return map;
 }
+// Limpia textos antes de publicar: PostgreSQL (jsonb) rechaza el carácter nulo \u0000
+// ("unsupported Unicode escape sequence"), que a veces viene en celdas exportadas desde Random.
+// También quita otros caracteres de control invisibles y surrogates sueltos.
+const JSONB_BAD_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+function sanitizeForJsonb(v){
+  if(typeof v === 'string') return v.replace(JSONB_BAD_CHARS, '');
+  if(Array.isArray(v)) return v.map(sanitizeForJsonb);
+  if(v && typeof v === 'object' && !(v instanceof Date)){
+    const out = {};
+    for(const k in v){ if(Object.prototype.hasOwnProperty.call(v,k)) out[k.replace(JSONB_BAD_CHARS,'')] = sanitizeForJsonb(v[k]); }
+    return out;
+  }
+  return v;
+}
 async function persistSlot(key, parsedRows){
   if(!supabaseClient) return { error:'Supabase no está configurado en este archivo.' };
+  parsedRows = sanitizeForJsonb(parsedRows);
   try{
     const meta = { count: Array.isArray(parsedRows)?parsedRows.length:0, savedAt: new Date().toISOString(), schemaVersion: PARSER_SCHEMA_VERSION };
     const { error } = await supabaseClient.from('app_storage').upsert([
